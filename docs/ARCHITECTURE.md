@@ -104,6 +104,7 @@ Key constraints:
 | `…05_audit.sql` | audit_logs, security_events, generic audit trigger on every business table |
 | `…06_functions.sql` | authorization helpers, account↔employee linking, role-change guard, `create_organization`, `record_attendance_event`, `review_attendance_event`, `log_security_event` |
 | `…07_rls.sql` | revoke-all baseline, RLS + explicit policies + column-level grants |
+| `…08_fk_indexes.sql` | covering indexes for composite foreign keys (Supabase advisor) |
 
 Future phases add new migrations only (never edit applied ones):
 Phase 2 `biometric_enrollments`, `biometric_verification_logs`, `employee_devices`; Phase 3 `leave_*`, `permission_*`, `overtime_*`, `attendance_corrections`, `company_holidays`, `employee_shifts`; Phase 4 `notifications`, `notification_preferences`; Phase 5 `subscription_plans`, `organization_subscriptions`, `billing_events`, `system_settings`.
