@@ -52,7 +52,7 @@ Akun demo (hanya dari `supabase/seed.sql`, lokal): `owner@demo.prcuisa.test`, `h
 |---|---|---|---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | ✅ | Tidak | browser + server | Supabase → Project Settings → API → Project URL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | ✅ | Tidak* | browser + server | Supabase → API Keys → anon / publishable |
-| `NEXT_PUBLIC_APP_URL` | ✅ prod | Tidak | redirect email auth | `https://absensi.prcuisa.com` (prod) / URL preview |
+| `NEXT_PUBLIC_APP_URL` | ✅ prod | Tidak | redirect email auth | `https://absensi.prcuisa.com` (Production). Di Preview boleh kosong: otomatis pakai `NEXT_PUBLIC_VERCEL_URL` |
 | `SUPABASE_SERVICE_ROLE_KEY` | ✅ | **YA** | server saja | Supabase → API Keys → service_role / secret |
 
 \* Anon key memang publik; keamanannya datang dari RLS di setiap tabel.

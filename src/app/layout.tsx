@@ -5,12 +5,13 @@ import "./globals.css";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ServiceWorkerRegistrar } from "@/components/pwa/service-worker-registrar";
 import { NetworkStatus } from "@/components/pwa/network-status";
+import { publicEnv } from "@/lib/env";
 
 export const metadata: Metadata = {
   title: { default: "Absensi by PRCUISA", template: "%s · Absensi by PRCUISA" },
   description: "Smarter Attendance. Secure Workforce. Platform absensi & manajemen tenaga kerja oleh PRCUISA Labs.",
   applicationName: "Absensi by PRCUISA",
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"),
+  metadataBase: new URL(publicEnv.NEXT_PUBLIC_APP_URL),
   appleWebApp: { capable: true, title: "Absensi", statusBarStyle: "default" },
   icons: { apple: "/icons/apple-touch-icon.png" },
   formatDetection: { telephone: false },
