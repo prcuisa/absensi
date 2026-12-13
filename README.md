@@ -68,6 +68,7 @@ Akun demo (hanya dari `supabase/seed.sql`, lokal): `owner@demo.prcuisa.test`, `h
    - Site URL: `https://absensi.prcuisa.com`
    - Redirect URLs: `https://absensi.prcuisa.com/auth/callback`, `https://*-prcuisas-projects.vercel.app/**` (preview), `http://localhost:3000/auth/callback`
 5. Pastikan **Confirm email** aktif (Authentication → Providers → Email). Penautan akun ↔ karyawan hanya terjadi untuk email yang sudah dikonfirmasi.
+6. Link email bawaan Supabase memakai PKCE: kalau link konfirmasi dibuka di perangkat lain, email tetap terkonfirmasi dan user diarahkan ke halaman masuk. Untuk template email sendiri (`/auth/confirm?token_hash=…`) paket gratis Supabase mewajibkan custom SMTP.
 
 ### GitHub
 
