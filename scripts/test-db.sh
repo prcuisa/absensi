@@ -32,7 +32,8 @@ for f in "$ROOT"/supabase/migrations/*.sql; do
   "${PSQL[@]}" -f "$f" >/dev/null
 done
 echo "→ tests"
-"${PSQL[@]}" -f "$ROOT/supabase/tests/10_rls_and_attendance.sql" 2>&1 >/dev/null | sed 's/^psql:.*NOTICE:  /  /'
+# All test files share one session so later files can reuse the fixtures.
+cat "$ROOT"/supabase/tests/[1-9]*.sql | "${PSQL[@]}" -f - 2>&1 >/dev/null | sed 's/^psql:.*NOTICE:  /  /'
 
 echo "→ seed (fresh database)"
 "${PSQL[@]}" -c "create database seedcheck" >/dev/null

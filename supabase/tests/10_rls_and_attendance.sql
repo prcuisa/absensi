@@ -325,4 +325,4 @@ select tests.eq((select count(*)::int from public.employees), 0, 'suspended memb
 select tests.eq((select count(*)::int from public.organizations), 0, 'suspended member sees no organization');
 reset role;
 
-\warn 'ALL DATABASE TESTS PASSED'
+\warn 'core database tests passed'

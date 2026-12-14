@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { biometricProviderReady } from "@/lib/biometrics";
 import { requirePermission } from "@/lib/auth/context";
 import { messageForDbError } from "@/lib/domain/errors";
 import { WORK_MODES } from "@/lib/domain/types";
@@ -169,6 +170,12 @@ const policySchema = z.object({
   maxClientClockSkewSeconds: z.coerce.number().int().min(10).max(86400),
   maxTravelSpeedKmh: z.coerce.number().int().min(10).max(1200),
   minSecondsBetweenEvents: z.coerce.number().int().min(0).max(3600),
+  faceVerification: z.enum(["off", "optional", "required"]),
+  faceMatchThreshold: z.coerce.number().min(80).max(99.9),
+  livenessThreshold: z.coerce.number().min(50).max(99.9),
+  faceEnrollmentRequiresApproval: z.enum(["true", "false"]),
+  deviceBinding: z.enum(["off", "flag", "strict"]),
+  maxDevicesPerEmployee: z.coerce.number().int().min(1).max(5),
 });
 
 export async function savePolicy(_prev: ActionState | null, fd: FormData): Promise<ActionState> {
@@ -178,6 +185,12 @@ export async function savePolicy(_prev: ActionState | null, fd: FormData): Promi
   const modes = fd.getAll("allowedWorkModes").map(String);
   const allowed = WORK_MODES.filter((m) => modes.includes(m));
   if (!allowed.length) return { error: "Pilih minimal satu mode kerja.", fieldErrors: { allowedWorkModes: "Wajib" } };
+  if (p.data.faceVerification !== "off" && !biometricProviderReady()) {
+    return {
+      error: "Verifikasi wajah belum bisa diaktifkan: penyedia verifikasi belum dikonfigurasi di server.",
+      fieldErrors: { faceVerification: "Penyedia belum dikonfigurasi" },
+    };
+  }
   const supabase = await createClient();
   const { error, count } = await supabase
     .from("attendance_policies")
@@ -190,6 +203,12 @@ export async function savePolicy(_prev: ActionState | null, fd: FormData): Promi
         max_client_clock_skew_seconds: p.data.maxClientClockSkewSeconds,
         max_travel_speed_kmh: p.data.maxTravelSpeedKmh,
         min_seconds_between_events: p.data.minSecondsBetweenEvents,
+        face_verification: p.data.faceVerification,
+        face_match_threshold: p.data.faceMatchThreshold,
+        liveness_threshold: p.data.livenessThreshold,
+        face_enrollment_requires_approval: p.data.faceEnrollmentRequiresApproval === "true",
+        device_binding: p.data.deviceBinding,
+        max_devices_per_employee: p.data.maxDevicesPerEmployee,
       },
       { count: "exact" },
     )

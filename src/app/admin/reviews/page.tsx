@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { buttonClasses } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/utils";
 import { ReviewForm } from "./review-form";
+import { DEVICE_STATUS_META } from "@/features/devices/labels";
 import Link from "next/link";
 
 export const metadata: Metadata = { title: "Review anomali" };
@@ -23,6 +24,7 @@ type Row = {
   review_note: string | null;
   reviewed_at: string | null;
   triggered_rules: { code: string; detail: string }[];
+  evidence: { face?: { verified?: boolean; similarity?: number | null } } | null;
   attendance_events: {
     id: string;
     event_type: AttendanceEventType;
@@ -35,7 +37,9 @@ type Row = {
     longitude: number | null;
     accuracy_m: number | null;
     distance_m: number | null;
+    verification_method: string;
     geofences: { name: string } | null;
+    employee_devices: { label: string | null; status: string } | null;
   };
   employees: { id: string; full_name: string; employee_code: string; user_id: string | null };
 };
@@ -50,7 +54,7 @@ export default async function ReviewsPage({ searchParams }: PageProps<"/admin/re
   let query = supabase
     .from("attendance_risk_assessments")
     .select(
-      "id, score, level, review_status, review_note, reviewed_at, triggered_rules, attendance_events!inner(id, event_type, work_mode, status, occurred_at, client_captured_at, submitted_offline, latitude, longitude, accuracy_m, distance_m, geofences(name)), employees!inner(id, full_name, employee_code, user_id)",
+      "id, score, level, review_status, review_note, reviewed_at, triggered_rules, evidence, attendance_events!inner(id, event_type, work_mode, status, occurred_at, client_captured_at, submitted_offline, latitude, longitude, accuracy_m, distance_m, verification_method, geofences(name), employee_devices(label, status)), employees!inner(id, full_name, employee_code, user_id)",
     )
     .eq("organization_id", ctx.org.id)
     .order("created_at", { ascending: false })
@@ -63,7 +67,7 @@ export default async function ReviewsPage({ searchParams }: PageProps<"/admin/re
     <>
       <PageHeader
         title="Review anomali"
-        description="Absen dengan sinyal risiko lokasi atau dikirim offline. Keputusan kamu tercatat di log audit; data asli tidak diubah."
+        description="Absen dengan sinyal risiko lokasi, perangkat atau wajah, atau yang dikirim offline. Keputusan kamu tercatat di log audit; data asli tidak diubah."
       />
       <div className="mb-4 flex gap-2">
         <Link href="/admin/reviews" className={buttonClasses(tab === "pending" ? "primary" : "outline", "sm")}>
@@ -142,6 +146,22 @@ export default async function ReviewsPage({ searchParams }: PageProps<"/admin/re
                   <div>
                     <dt className="text-muted-foreground">Dikirim</dt>
                     <dd>{e.submitted_offline ? "Dari antrean offline" : "Online"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Wajah</dt>
+                    <dd>
+                      {e.verification_method === "gps_face"
+                        ? `Cocok${r.evidence?.face?.similarity ? ` (${Number(r.evidence.face.similarity).toFixed(1)}%)` : ""}, lolos liveness`
+                        : "Tidak diverifikasi"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Perangkat</dt>
+                    <dd>
+                      {e.employee_devices
+                        ? `${e.employee_devices.label ?? "Perangkat"} (${DEVICE_STATUS_META[e.employee_devices.status as "approved"]?.label ?? e.employee_devices.status})`
+                        : "Tanpa kunci perangkat"}
+                    </dd>
                   </div>
                 </dl>
 

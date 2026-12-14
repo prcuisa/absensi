@@ -8,6 +8,7 @@ import {
   FolderTree,
   LayoutDashboard,
   MapPinned,
+  ScanFace,
   ScrollText,
   Settings,
   ShieldAlert,
@@ -20,6 +21,7 @@ export type AdminNavKey =
   | "overview"
   | "attendance"
   | "reviews"
+  | "identity"
   | "employees"
   | "departments"
   | "branches"
@@ -54,6 +56,13 @@ const ITEMS: {
     href: "/admin/reviews",
     label: "Review anomali",
     icon: ShieldAlert,
+    group: "Operasional",
+  },
+  {
+    key: "identity",
+    href: "/admin/identity",
+    label: "Wajah & perangkat",
+    icon: ScanFace,
     group: "Operasional",
   },
   {

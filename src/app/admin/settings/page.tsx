@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardHeader } from "@/components/ui/card";
 import { OrgForm, PolicyForm } from "./forms";
+import { biometricProviderReady } from "@/lib/biometrics";
 
 export const metadata: Metadata = { title: "Pengaturan" };
 
@@ -31,7 +32,7 @@ export default async function SettingsPage() {
               description="Sinyal risiko dari GPS. Browser tidak bisa 100% mendeteksi Fake GPS, jadi absen mencurigakan masuk antrean review."
             />
             <div className="p-5">
-              <PolicyForm policy={policy} />
+              <PolicyForm policy={policy} faceProviderReady={biometricProviderReady()} />
             </div>
           </Card>
         )}

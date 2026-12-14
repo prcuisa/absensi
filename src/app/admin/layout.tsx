@@ -17,6 +17,7 @@ const NAV_PERMISSIONS: Record<AdminNavKey, Permission[]> = {
   overview: [],
   attendance: ["attendance.read_all", "attendance.read_team"],
   reviews: ["attendance.review"],
+  identity: ["biometrics.manage", "devices.manage"],
   employees: ["employees.read", "employees.read_team"],
   departments: ["departments.manage"],
   branches: ["branches.manage"],
@@ -45,7 +46,20 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
     const { count } = await q;
     pendingReviews = count ?? 0;
   }
-  const badges = { reviews: pendingReviews };
+  let pendingIdentity = 0;
+  if (allowed.includes("identity")) {
+    const supabase = await createClient();
+    const [enr, dev] = await Promise.all([
+      ctx.permissions.includes("biometrics.manage")
+        ? supabase.from("biometric_enrollments").select("id", { count: "exact", head: true }).eq("organization_id", ctx.org.id).eq("status", "pending")
+        : Promise.resolve({ count: 0 }),
+      ctx.permissions.includes("devices.manage")
+        ? supabase.from("employee_devices").select("id", { count: "exact", head: true }).eq("organization_id", ctx.org.id).eq("status", "pending")
+        : Promise.resolve({ count: 0 }),
+    ]);
+    pendingIdentity = (enr.count ?? 0) + (dev.count ?? 0);
+  }
+  const badges = { reviews: pendingReviews, identity: pendingIdentity };
   const name = ctx.employee?.full_name ?? ctx.fullName ?? ctx.email;
   const readOnly = isReadOnlyConsole(ctx.permissions);
   const identity = <IdentityCard name={name} role={ctx.org.role} />;
