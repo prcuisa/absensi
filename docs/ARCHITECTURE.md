@@ -105,9 +105,10 @@ Key constraints:
 | `…06_functions.sql` | authorization helpers, account↔employee linking, role-change guard, `create_organization`, `record_attendance_event`, `review_attendance_event`, `log_security_event` |
 | `…07_rls.sql` | revoke-all baseline, RLS + explicit policies + column-level grants |
 | `…08_fk_indexes.sql` | covering indexes for composite foreign keys (Supabase advisor) |
+| `…09_identity.sql` | Phase 2: `employee_devices`, `biometric_consents`, `biometric_enrollments`, `liveness_sessions`, `biometric_verification_logs`; policy switches; `biometrics.manage` / `devices.manage`; RPCs `register_biometric_enrollment`, `decide_biometric_enrollment`, `set_biometric_exemption`, `set_device_status`; `record_attendance_event` v2 (single-use face check + device); private `biometric-review` bucket |
 
 Future phases add new migrations only (never edit applied ones):
-Phase 2 `biometric_enrollments`, `biometric_verification_logs`, `employee_devices`; Phase 3 `leave_*`, `permission_*`, `overtime_*`, `attendance_corrections`, `company_holidays`, `employee_shifts`; Phase 4 `notifications`, `notification_preferences`; Phase 5 `subscription_plans`, `organization_subscriptions`, `billing_events`, `system_settings`.
+Phase 3 `leave_*`, `permission_*`, `overtime_*`, `attendance_corrections`, `company_holidays`, `employee_shifts`; Phase 4 `notifications`, `notification_preferences`; Phase 5 `subscription_plans`, `organization_subscriptions`, `billing_events`, `system_settings`.
 
 Apply: `supabase db push` (linked project) or the Supabase MCP `apply_migration`. Verify: `npm run test:db` plus Supabase **Advisors** (security + performance).
 
@@ -189,3 +190,29 @@ Quality gates after every phase: `npm run check`, `npm run test:db`, `npm run bu
 | Domain | `absensi.prcuisa.com` | subdomain of an existing domain: $0 | |
 
 Minimum production budget for Phase 1: **≈ $45/month** (Vercel Pro + Supabase Pro), plus SMTP.
+
+
+## Phase 2 — identity flow
+
+```
+Browser                         Next.js server                         Provider (AWS)          Postgres
+  | POST /api/biometrics/session  |                                         |                      |
+  |------------------------------>| check consent / enrollment, rate limit  |                      |
+  |                               |-- CreateFaceLivenessSession ----------->|                      |
+  |                               |-- GetFederationToken (stream-only) ---->|                      |
+  |                               |-- insert liveness_sessions (5 min) --------------------------->|
+  |<-- sessionId + temp creds ----|                                         |                      |
+  |== video stream (StartFaceLivenessSession, temp creds) ================>|                      |
+  | POST /api/biometrics/verify   |                                         |                      |
+  |------------------------------>| claim session (single use)              |                      |
+  |                               |-- GetFaceLivenessSessionResults ------->| confidence + frame   |
+  |                               |-- SearchFacesByImage (org collection) ->| similarity           |
+  |                               |-- insert biometric_verification_logs (passed, expires 5 min) ->|
+  |<-- verificationId ------------|                                         |                      |
+  | POST /api/attendance (signed with device key, + verificationId)        |                      |
+  |------------------------------>| verify ECDSA signature, device status, risk incl. identity     |
+  |                               |-- record_attendance_event: locks + consumes the face check --->|
+```
+
+Decisions are made only on the server from provider APIs; the browser's claims (including "liveness passed") are never trusted.
+Medium risk with an enrolled employee returns `428` and the client runs a face check before resubmitting (step-up).
