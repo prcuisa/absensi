@@ -1,4 +1,7 @@
 import "server-only";
+import { faceRequirement } from "@/lib/domain/identity";
+import { biometricProviderReady } from "@/lib/biometrics";
+import type { AttendancePolicy } from "@/lib/domain/types";
 import { createClient } from "@/lib/supabase/server";
 import { localDateString } from "@/lib/domain/schedule";
 import type { AttendanceEventType, AttendanceStatus, WorkMode } from "@/lib/domain/types";
@@ -49,7 +52,7 @@ export async function getEmployeeToday(args: { orgId: string; employeeId: string
   const supabase = await createClient();
   const today = localDateString(new Date(), args.timezone);
 
-  const [openRes, todayRes, shiftRes, policyRes, geofenceRes] = await Promise.all([
+  const [openRes, todayRes, shiftRes, policyRes, geofenceRes, enrollRes, empRes] = await Promise.all([
     supabase
       .from("attendance_sessions")
       .select(SESSION_COLUMNS)
@@ -62,12 +65,14 @@ export async function getEmployeeToday(args: { orgId: string; employeeId: string
     args.shiftId
       ? supabase.from("shifts").select("id, name, start_time, end_time, break_minutes, grace_minutes, working_days").eq("id", args.shiftId).maybeSingle()
       : Promise.resolve({ data: null }),
-    supabase.from("attendance_policies").select("allowed_work_modes, max_gps_accuracy_m").eq("organization_id", args.orgId).maybeSingle(),
+    supabase.from("attendance_policies").select("allowed_work_modes, max_gps_accuracy_m, face_verification").eq("organization_id", args.orgId).maybeSingle(),
     supabase
       .from("geofences")
       .select("id, name, branch_id, latitude, longitude, radius_m, allowed_work_modes")
       .eq("organization_id", args.orgId)
       .eq("is_active", true),
+    supabase.from("biometric_enrollments").select("id").eq("employee_id", args.employeeId).eq("status", "active").maybeSingle(),
+    supabase.from("employees").select("biometric_exempt").eq("id", args.employeeId).maybeSingle(),
   ]);
 
   const session = openRes.data ?? todayRes.data ?? null;
@@ -101,6 +106,12 @@ export async function getEmployeeToday(args: { orgId: string; employeeId: string
     allowedWorkModes: (policyRes.data?.allowed_work_modes as WorkMode[] | undefined) ?? ["wfo", "wfh", "field"],
     maxAccuracyM: (policyRes.data?.max_gps_accuracy_m as number | undefined) ?? 100,
     geofences,
+    face: faceRequirement({
+      mode: (policyRes.data?.face_verification as AttendancePolicy["faceVerification"] | undefined) ?? "off",
+      providerReady: biometricProviderReady(),
+      enrolled: !!enrollRes.data,
+      exempt: !!empRes.data?.biometric_exempt,
+    }),
   };
 }
 

@@ -149,6 +149,7 @@ export default async function EmployeeHome() {
         allowedWorkModes={today.allowedWorkModes}
         geofences={today.geofences}
         maxAccuracyM={today.maxAccuracyM}
+        face={today.face}
       />
 
       {snapshot && <ConsoleSnapshot role={ctx.org.role} snapshot={snapshot} canReview={can(ctx.permissions, "attendance.review")} />}

@@ -325,14 +325,18 @@ begin
     raise exception 'BIO_EMPLOYEE_NOT_FOUND' using errcode = 'P0001';
   end if;
 
-  with old as (
-    update public.biometric_enrollments
-       set status = 'revoked', revoked_at = now(), revoked_reason = 'Diganti pendaftaran baru',
-           review_image_path = null, review_image_expires_at = null
-     where employee_id = v_emp and status in ('pending', 'active')
-    returning collection_id, provider_subject_id, provider, review_image_path
-  )
-  select coalesce(jsonb_agg(to_jsonb(old)), '[]'::jsonb) into v_replaced from old;
+  -- capture the replaced rows BEFORE the update clears their image path
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'provider', e.provider, 'collection_id', e.collection_id,
+           'provider_subject_id', e.provider_subject_id, 'review_image_path', e.review_image_path)), '[]'::jsonb)
+    into v_replaced
+    from public.biometric_enrollments e
+   where e.employee_id = v_emp and e.status in ('pending', 'active');
+
+  update public.biometric_enrollments
+     set status = 'revoked', revoked_at = now(), revoked_reason = 'Diganti pendaftaran baru',
+         review_image_path = null, review_image_expires_at = null
+   where employee_id = v_emp and status in ('pending', 'active');
 
   insert into public.biometric_enrollments (
     organization_id, employee_id, consent_id, provider, collection_id, provider_subject_id,

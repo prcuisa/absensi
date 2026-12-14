@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { LogOut, ShieldCheck } from "lucide-react";
+import { ChevronRight, LogOut, ScanFace, ShieldCheck } from "lucide-react";
+import Link from "next/link";
 import { requireOrgContext } from "@/lib/auth/context";
 import { createClient } from "@/lib/supabase/server";
 import { ROLE_LABELS } from "@/lib/domain/rbac";
@@ -52,6 +53,21 @@ export default async function ProfilePage() {
             </div>
           </dl>
         </Card>
+      )}
+
+      {ctx.employee && (
+        <Link href="/app/security" className="block">
+          <Card className="flex items-center gap-3 px-5 py-4 hover:bg-surface-muted">
+            <span className="flex size-10 items-center justify-center rounded-full bg-primary-soft text-primary">
+              <ScanFace className="size-5" aria-hidden />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">Keamanan absen</span>
+              <span className="block text-sm text-muted-foreground">Wajah dan perangkat yang dipakai untuk absen</span>
+            </span>
+            <ChevronRight className="size-4 text-muted-foreground" aria-hidden />
+          </Card>
+        </Link>
       )}
 
       <Card>

@@ -107,3 +107,11 @@ export async function currentDevicePublicKey(): Promise<DeviceProof["publicKey"]
     return null;
   }
 }
+
+/** RFC 7638 thumbprint of this browser's key (matches the server's). */
+export async function currentDeviceThumbprint(): Promise<string | null> {
+  const jwk = await currentDevicePublicKey();
+  if (!jwk) return null;
+  const canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
+  return toB64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)));
+}

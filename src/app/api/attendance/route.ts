@@ -1,15 +1,11 @@
-import { isIP } from "node:net";
 import { NextResponse, type NextRequest } from "next/server";
 import { getAuthContext } from "@/lib/auth/context";
+import { clientIp, isSameOrigin } from "@/lib/http/request";
 import { attendanceSubmissionSchema } from "@/features/attendance/schema";
 import { submitAttendance } from "@/features/attendance/service";
 
 export const dynamic = "force-dynamic";
 
-function clientIp(req: NextRequest): string | null {
-  const candidate = req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
-  return candidate && isIP(candidate) ? candidate : null;
-}
 
 /** Vercel's edge sets these from the connecting IP; the client cannot override them there. */
 function ipLocation(req: NextRequest): { latitude: number; longitude: number } | null {
@@ -22,8 +18,7 @@ function ipLocation(req: NextRequest): { latitude: number; longitude: number } |
 
 export async function POST(req: NextRequest) {
   // CSRF: only same-origin browser requests may record attendance.
-  const origin = req.headers.get("origin");
-  if (origin && origin !== req.nextUrl.origin) {
+  if (!isSameOrigin(req)) {
     return NextResponse.json({ error: "Origin tidak diizinkan." }, { status: 403 });
   }
 

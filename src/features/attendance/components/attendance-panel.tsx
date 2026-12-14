@@ -22,6 +22,11 @@ import {
 import type { AttendanceSubmission } from "../schema";
 import { EVENT_LABELS, STATUS_META, WORK_MODE_LABELS } from "../labels";
 import { ShiftArc } from "./shift-arc";
+import Link from "next/link";
+import { ScanFace } from "lucide-react";
+import { deviceSigningPayload, type FaceRequirement } from "@/lib/domain/identity";
+import { signWithDeviceKey } from "@/features/devices/device-key";
+import { LivenessCheck } from "@/features/biometrics/components/liveness-check";
 
 export interface PanelSession {
   status: "open" | "closed";
@@ -61,6 +66,7 @@ type Phase =
       locationError?: string;
     }
   | { kind: "sending"; eventType: AttendanceEventType }
+  | { kind: "face"; eventType: AttendanceEventType; fix: Fix | null; reason: "required" | "stepup"; error?: string }
   | { kind: "done"; result: AttendanceResult; eventType: AttendanceEventType }
   | { kind: "queued"; eventType: AttendanceEventType }
   | { kind: "error"; message: string };
@@ -129,6 +135,7 @@ export function AttendancePanel({
   allowedWorkModes,
   geofences,
   maxAccuracyM,
+  face = "none",
 }: {
   serverNow: string;
   timezone: string;
@@ -139,6 +146,8 @@ export function AttendancePanel({
   allowedWorkModes: WorkMode[];
   geofences: PanelGeofence[];
   maxAccuracyM: number;
+  /** Whether this employee's attendance needs a face check (computed on the server). */
+  face?: FaceRequirement;
 }) {
   const router = useRouter();
   const online = useOnline();
@@ -246,15 +255,33 @@ export function AttendancePanel({
     }
   };
 
-  const confirm = async (eventType: AttendanceEventType, fix: Fix | null) => {
-    const payload: AttendanceSubmission = {
+  const confirm = async (eventType: AttendanceEventType, fix: Fix | null, biometricVerificationId: string | null = null) => {
+    if (face === "required" && !biometricVerificationId) {
+      if (!navigator.onLine) {
+        setPhase({ kind: "error", message: "Absen di organisasi kamu wajib verifikasi wajah, dan itu butuh internet. Coba lagi saat online." });
+        return;
+      }
+      setPhase({ kind: "face", eventType, fix, reason: "required" });
+      return;
+    }
+
+    const base = {
       clientEventId: crypto.randomUUID(),
       eventType,
       workMode: activeMode,
       clientCapturedAt: new Date().toISOString(),
-      submittedOffline: false,
       location: fix,
+      biometricVerificationId,
     };
+    // Sign with this browser's non-extractable device key (null on very old browsers).
+    const device = await signWithDeviceKey(
+      deviceSigningPayload({
+        ...base,
+        latitude: fix?.latitude ?? null,
+        longitude: fix?.longitude ?? null,
+      }),
+    );
+    const payload: AttendanceSubmission = { ...base, submittedOffline: false, device };
 
     const queue = async () => {
       await offlineQueue.add({
@@ -276,6 +303,9 @@ export function AttendancePanel({
         router.refresh();
       } else if (r.status === 401) {
         router.push("/login?next=/app");
+      } else if (r.status === 428) {
+        // Medium risk: the server asks for a face check before accepting.
+        setPhase({ kind: "face", eventType, fix, reason: "stepup" });
       } else {
         setPhase({ kind: "error", message: r.error });
       }
@@ -431,6 +461,25 @@ export function AttendancePanel({
           </fieldset>
         )}
 
+        {/* Face check (required by policy, or asked by the server as step-up) */}
+        {phase.kind === "face" && (
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">
+              {phase.reason === "required"
+                ? "Organisasi kamu mewajibkan verifikasi wajah untuk setiap absen."
+                : "Ada sinyal yang perlu dicek, jadi verifikasi wajah dulu supaya absen langsung diterima."}
+            </p>
+            <LivenessCheck
+              purpose="attendance"
+              onCancel={() => setPhase({ kind: "idle" })}
+              onDone={(o) => {
+                if (o.ok && o.verificationId) void confirm(phase.eventType, phase.fix, o.verificationId);
+                else setPhase({ kind: "error", message: o.ok ? "Verifikasi wajah gagal." : o.error });
+              }}
+            />
+          </div>
+        )}
+
         {/* Confirmation */}
         {phase.kind === "confirm" && (
           <div className="space-y-3 rounded-[12px] border border-border p-4">
@@ -529,8 +578,21 @@ export function AttendancePanel({
           </p>
         )}
 
+        {face === "enroll_first" && state !== "done" && (
+          <Link
+            href="/app/security"
+            className="flex items-start gap-3 rounded-[12px] border border-primary/30 bg-primary-soft/50 px-4 py-3 text-sm hover:bg-primary-soft"
+          >
+            <ScanFace className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden />
+            <span>
+              <span className="font-medium">Daftarkan wajah dulu</span>
+              <span className="block text-muted-foreground">Absen di organisasi kamu wajib verifikasi wajah. Butuh sekitar 10 detik.</span>
+            </span>
+          </Link>
+        )}
+
         {/* Actions */}
-        {phase.kind !== "confirm" && (
+        {phase.kind !== "confirm" && phase.kind !== "face" && face !== "enroll_first" && (
           <div className="space-y-2">
             {state === "none" && (
               <Button size="lg" className="h-14 w-full text-base" disabled={busy || !hydrated} onClick={() => begin("check_in")}>
