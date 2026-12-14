@@ -7,7 +7,10 @@ export function EventTimeline({ events, timezone }: { events: EventRow[]; timezo
   return (
     <ol className="divide-y divide-border">
       {events.map((e) => {
-        const risk = e.attendance_risk_assessments;
+        // PostgREST may embed the 1:1 risk row as an object or a one-element array.
+        const embedded = e.attendance_risk_assessments;
+        const risk = Array.isArray(embedded) ? (embedded[0] ?? null) : embedded;
+        const rules = risk?.triggered_rules ?? [];
         return (
           <li key={e.id} className="px-5 py-3 text-sm">
             <div className="flex items-center justify-between gap-3">
@@ -29,9 +32,9 @@ export function EventTimeline({ events, timezone }: { events: EventRow[]; timezo
               )}
               {e.accuracy_m !== null && <span className="text-xs text-muted-foreground">· GPS ±{Math.round(e.accuracy_m)} m</span>}
             </div>
-            {risk && risk.triggered_rules.length > 0 && (
+            {rules.length > 0 && (
               <ul className="mt-1.5 list-disc pl-5 text-xs text-muted-foreground">
-                {risk.triggered_rules.map((r) => (
+                {rules.map((r) => (
                   <li key={r.code}>{r.detail}</li>
                 ))}
               </ul>

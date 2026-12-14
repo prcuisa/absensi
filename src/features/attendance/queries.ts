@@ -25,6 +25,8 @@ export interface SessionRow {
   scheduled_end: string | null;
 }
 
+type RiskEmbed = { score: number; level: string; review_status: string; triggered_rules: { code: string; detail: string }[] | null };
+
 export interface EventRow {
   id: string;
   event_type: AttendanceEventType;
@@ -38,7 +40,7 @@ export interface EventRow {
   within_geofence: boolean | null;
   submitted_offline: boolean;
   geofences: { name: string } | null;
-  attendance_risk_assessments: { score: number; level: string; review_status: string; triggered_rules: { code: string; detail: string }[] } | null;
+  attendance_risk_assessments: RiskEmbed | RiskEmbed[] | null;
 }
 
 export const SESSION_COLUMNS =
