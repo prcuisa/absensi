@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlertTriangle, CalendarCheck, Clock, Home, ShieldAlert, UserMinus, Users } from "lucide-react";
+import { AlertTriangle, CalendarCheck, Check, Clock, Home, ShieldAlert, UserMinus, Users } from "lucide-react";
 import { requireAdminConsole } from "@/lib/auth/context";
 import { createClient } from "@/lib/supabase/server";
 import { localDateString } from "@/lib/domain/schedule";
@@ -54,7 +54,12 @@ export default async function AdminOverview({ searchParams }: PageProps<"/admin"
   const byBranch = new Map<string, { name: string; total: number; present: number; late: number }>();
   for (const e of scheduledToday) {
     const key = e.branch_id ?? "-";
-    const row = byBranch.get(key) ?? { name: e.branches?.name ?? "Tanpa cabang", total: 0, present: 0, late: 0 };
+    const row = byBranch.get(key) ?? {
+      name: e.branches?.name ?? "Tanpa cabang",
+      total: 0,
+      present: 0,
+      late: 0,
+    };
     row.total++;
     if (presentIds.has(e.id)) row.present++;
     if (late.some((s) => s.employee_id === e.id)) row.late++;
@@ -69,13 +74,43 @@ export default async function AdminOverview({ searchParams }: PageProps<"/admin"
     employees: { full_name: string } | null;
   }[];
 
-  const needsSetup = (geofenceCount.count ?? 0) === 0 || employees.length <= 1;
+  const isTeamScope = ctx.org.role === "manager";
+  const steps = [
+    {
+      href: "/admin/locations",
+      title: "Tambah lokasi kantor",
+      hint: "Geofence untuk absen WFO",
+      done: (geofenceCount.count ?? 0) > 0,
+    },
+    {
+      href: "/admin/shifts",
+      title: "Atur shift",
+      hint: "Jam kerja dan toleransi telat",
+      done: employees.some((e) => e.shifts),
+    },
+    {
+      href: "/admin/employees/new",
+      title: "Tambah karyawan",
+      hint: "Mereka daftar dengan email yang sama",
+      done: employees.length > 1,
+    },
+  ];
+  const doneCount = steps.filter((st) => st.done).length;
+  const needsSetup = doneCount < steps.length;
 
   return (
     <>
       <PageHeader
-        title="Ringkasan hari ini"
-        description={formatDate(today, tz, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+        title={isTeamScope ? "Tim kamu hari ini" : "Ringkasan hari ini"}
+        description={
+          (isTeamScope ? "Hanya anggota tim yang kamu pimpin. " : "") +
+          formatDate(today, tz, {
+            weekday: "long",
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+          })
+        }
         actions={
           <Link href="/admin/attendance" className={buttonClasses("outline", "sm")}>
             Lihat kehadiran
@@ -85,32 +120,37 @@ export default async function AdminOverview({ searchParams }: PageProps<"/admin"
 
       {(sp.welcome || needsSetup) && ctx.permissions.includes("employees.manage") && (
         <Card className="mb-6 p-5">
-          <p className="font-display text-base font-semibold">Siapkan organisasi kamu</p>
+          <div className="flex items-baseline justify-between gap-3">
+            <p className="font-display text-base font-semibold">Siapkan organisasi kamu</p>
+            <span className="text-xs text-muted-foreground tabular">
+              {doneCount} dari {steps.length} selesai
+            </span>
+          </div>
           <ol className="mt-3 grid gap-2 text-sm sm:grid-cols-3">
-            <li>
-              <Link className="block rounded-[10px] border border-border p-3 hover:bg-surface-muted" href="/admin/locations">
-                <span className="font-medium">1. Tambah lokasi kantor</span>
-                <span className="block text-xs text-muted-foreground">Geofence untuk absen WFO</span>
-              </Link>
-            </li>
-            <li>
-              <Link className="block rounded-[10px] border border-border p-3 hover:bg-surface-muted" href="/admin/shifts">
-                <span className="font-medium">2. Atur shift</span>
-                <span className="block text-xs text-muted-foreground">Jam kerja & toleransi telat</span>
-              </Link>
-            </li>
-            <li>
-              <Link className="block rounded-[10px] border border-border p-3 hover:bg-surface-muted" href="/admin/employees/new">
-                <span className="font-medium">3. Tambah karyawan</span>
-                <span className="block text-xs text-muted-foreground">Mereka daftar dengan email yang sama</span>
-              </Link>
-            </li>
+            {steps.map((st, i) => (
+              <li key={st.href}>
+                <Link
+                  className={`flex items-start gap-3 rounded-[10px] border p-3 hover:bg-surface-muted ${st.done ? "border-success/30 bg-success-soft/40" : "border-border"}`}
+                  href={st.href}
+                >
+                  <span
+                    className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${st.done ? "bg-success text-white" : "bg-surface-muted text-muted-foreground"}`}
+                  >
+                    {st.done ? <Check className="size-3.5" aria-label="Selesai" /> : i + 1}
+                  </span>
+                  <span>
+                    <span className={`font-medium ${st.done ? "text-muted-foreground line-through decoration-1" : ""}`}>{st.title}</span>
+                    <span className="block text-xs text-muted-foreground">{st.hint}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
           </ol>
         </Card>
       )}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
-        <StatCard label="Karyawan aktif" value={active.length} icon={<Users className="size-4" />} />
+        <StatCard label={isTeamScope ? "Anggota tim" : "Karyawan aktif"} value={active.length} icon={<Users className="size-4" />} />
         <StatCard
           label="Hadir"
           value={valid.length}
@@ -118,9 +158,20 @@ export default async function AdminOverview({ searchParams }: PageProps<"/admin"
           hint={scheduledToday.length ? `dari ${scheduledToday.length} terjadwal` : undefined}
           icon={<CalendarCheck className="size-4" />}
         />
-        <StatCard label="Belum hadir" value={absent.length} tone={absent.length ? "danger" : "default"} icon={<UserMinus className="size-4" />} />
+        <StatCard
+          label="Belum hadir"
+          value={absent.length}
+          tone={absent.length ? "danger" : "default"}
+          icon={<UserMinus className="size-4" />}
+        />
         <StatCard label="Terlambat" value={late.length} tone={late.length ? "warning" : "default"} icon={<Clock className="size-4" />} />
-        <StatCard label="Remote / lapangan" value={remote.length} tone="info" hint={`${working.length} sedang bekerja`} icon={<Home className="size-4" />} />
+        <StatCard
+          label="Remote / lapangan"
+          value={remote.length}
+          tone="info"
+          hint={`${working.length} sedang bekerja`}
+          icon={<Home className="size-4" />}
+        />
         <StatCard
           label="Perlu review"
           value={pending.count ?? 0}

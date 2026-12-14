@@ -11,9 +11,17 @@ import { evaluateGeofences } from "@/lib/domain/geo";
 import { formatDuration, workedSeconds } from "@/lib/domain/schedule";
 import type { AttendanceEventType, WorkMode } from "@/lib/domain/types";
 import { useOnline } from "@/components/pwa/network-status";
-import { flushOfflineQueue, offlineQueue, postAttendance, type AttendanceResult, type PendingAttendance, type SyncOutcome } from "../offline-queue";
+import {
+  flushOfflineQueue,
+  offlineQueue,
+  postAttendance,
+  type AttendanceResult,
+  type PendingAttendance,
+  type SyncOutcome,
+} from "../offline-queue";
 import type { AttendanceSubmission } from "../schema";
 import { EVENT_LABELS, STATUS_META, WORK_MODE_LABELS } from "../labels";
+import { ShiftArc } from "./shift-arc";
 
 export interface PanelSession {
   status: "open" | "closed";
@@ -46,7 +54,12 @@ interface Fix {
 type Phase =
   | { kind: "idle" }
   | { kind: "locating"; eventType: AttendanceEventType }
-  | { kind: "confirm"; eventType: AttendanceEventType; fix: Fix | null; locationError?: string }
+  | {
+      kind: "confirm";
+      eventType: AttendanceEventType;
+      fix: Fix | null;
+      locationError?: string;
+    }
   | { kind: "sending"; eventType: AttendanceEventType }
   | { kind: "done"; result: AttendanceResult; eventType: AttendanceEventType }
   | { kind: "queued"; eventType: AttendanceEventType }
@@ -77,6 +90,22 @@ function getFix(): Promise<Fix> {
 
 const subscribeNoop = () => () => {};
 
+const clockFormat = (t: number, timeZone: string) =>
+  new Intl.DateTimeFormat("id-ID", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+    timeZone,
+  }).format(t);
+const dateFormat = (t: number, timeZone: string) =>
+  new Intl.DateTimeFormat("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    timeZone,
+  }).format(t);
+
 /** Ticking clock aligned to the server's clock (the server time is authoritative). */
 function useServerClock(serverNowIso: string) {
   const offset = useRef<number | null>(null);
@@ -96,6 +125,7 @@ export function AttendancePanel({
   timezone,
   session,
   shiftLabel,
+  shiftWindow,
   allowedWorkModes,
   geofences,
   maxAccuracyM,
@@ -104,6 +134,8 @@ export function AttendancePanel({
   timezone: string;
   session: PanelSession | null;
   shiftLabel: string | null;
+  /** Today's scheduled shift (ISO instants). Drives the shift arc; omitted on days without a shift. */
+  shiftWindow?: { start: string; end: string } | null;
   allowedWorkModes: WorkMode[];
   geofences: PanelGeofence[];
   maxAccuracyM: number;
@@ -111,7 +143,11 @@ export function AttendancePanel({
   const router = useRouter();
   const online = useOnline();
   const now = useServerClock(serverNow);
-  const hydrated = useSyncExternalStore(subscribeNoop, () => true, () => false);
+  const hydrated = useSyncExternalStore(
+    subscribeNoop,
+    () => true,
+    () => false,
+  );
   const [workMode, setWorkMode] = useState<WorkMode>(allowedWorkModes[0] ?? "wfo");
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [pending, setPending] = useState<PendingAttendance[]>([]);
@@ -148,8 +184,14 @@ export function AttendancePanel({
   const runSync = useCallback(
     () =>
       flushOfflineQueue()
-        .then(async (outcomes) => ({ outcomes, items: await offlineQueue.all() }))
-        .catch(() => ({ outcomes: [] as SyncOutcome[], items: [] as PendingAttendance[] })),
+        .then(async (outcomes) => ({
+          outcomes,
+          items: await offlineQueue.all(),
+        }))
+        .catch(() => ({
+          outcomes: [] as SyncOutcome[],
+          items: [] as PendingAttendance[],
+        })),
     [],
   );
 
@@ -161,7 +203,15 @@ export function AttendancePanel({
   // Load the queue and flush it whenever we are (back) online.
   useEffect(() => {
     let cancelled = false;
-    const job = online ? runSync() : offlineQueue.all().then((items) => ({ outcomes: [] as SyncOutcome[], items })).catch(() => ({ outcomes: [] as SyncOutcome[], items: [] as PendingAttendance[] }));
+    const job = online
+      ? runSync()
+      : offlineQueue
+          .all()
+          .then((items) => ({ outcomes: [] as SyncOutcome[], items }))
+          .catch(() => ({
+            outcomes: [] as SyncOutcome[],
+            items: [] as PendingAttendance[],
+          }));
     job.then(({ outcomes, items }) => {
       if (!cancelled) applyOutcomes(outcomes, items);
     });
@@ -187,7 +237,12 @@ export function AttendancePanel({
       const fix = await getFix();
       setPhase({ kind: "confirm", eventType, fix });
     } catch (e) {
-      setPhase({ kind: "confirm", eventType, fix: null, locationError: e instanceof Error ? e.message : String(e) });
+      setPhase({
+        kind: "confirm",
+        eventType,
+        fix: null,
+        locationError: e instanceof Error ? e.message : String(e),
+      });
     }
   };
 
@@ -262,19 +317,49 @@ export function AttendancePanel({
 
   return (
     <Card className="overflow-hidden">
-      {/* Clock */}
-      <div className="border-b border-border bg-primary-soft/60 px-5 py-5 text-center">
-        <p className="text-xs font-medium text-muted-foreground" suppressHydrationWarning>
-          {now
-            ? new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: timezone }).format(now)
-            : " "}
+      {/* Clock: the shift arc when there is a shift today, a plain clock otherwise */}
+      <div
+        className={cn(
+          "border-b border-border px-5 pt-5 pb-4 text-center",
+          {
+            none: "bg-primary-soft/60",
+            working: "bg-primary-soft/60",
+            break: "bg-warning-soft/70",
+            done: "bg-surface-muted",
+          }[state],
+        )}
+      >
+        {shiftWindow ? (
+          <ShiftArc
+            start={new Date(shiftWindow.start).getTime()}
+            end={new Date(shiftWindow.end).getTime()}
+            now={now}
+            checkInAt={session?.check_in_at ? new Date(session.check_in_at).getTime() : null}
+            checkOutAt={session?.check_out_at ? new Date(session.check_out_at).getTime() : null}
+            state={state}
+            startLabel={formatTime(shiftWindow.start, timezone)}
+            endLabel={formatTime(shiftWindow.end, timezone)}
+          >
+            <p className="font-display text-4xl font-semibold tracking-tight tabular" suppressHydrationWarning aria-live="off">
+              {now ? clockFormat(now, timezone) : "--.--.--"}
+            </p>
+            <p className="text-xs text-muted-foreground" suppressHydrationWarning>
+              {now ? dateFormat(now, timezone) : " "}
+            </p>
+          </ShiftArc>
+        ) : (
+          <>
+            <p className="text-xs font-medium text-muted-foreground" suppressHydrationWarning>
+              {now ? dateFormat(now, timezone) : " "}
+            </p>
+            <p className="mt-1 font-display text-4xl font-semibold tracking-tight tabular" suppressHydrationWarning aria-live="off">
+              {now ? clockFormat(now, timezone) : "--.--.--"}
+            </p>
+          </>
+        )}
+        <p className="mt-2 text-xs text-muted-foreground">
+          {shiftLabel ? `Shift ${shiftLabel}` : "Belum ada shift untuk kamu. Minta HR mengaturnya."} Jam mengikuti server.
         </p>
-        <p className="mt-1 font-display text-4xl font-semibold tracking-tight tabular" suppressHydrationWarning aria-live="off">
-          {now
-            ? new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZone: timezone }).format(now)
-            : "--.--.--"}
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">{shiftLabel ?? "Belum ada shift"} · waktu server</p>
       </div>
 
       <div className="space-y-4 p-5">
@@ -283,7 +368,14 @@ export function AttendancePanel({
           <div>
             <p className="text-xs text-muted-foreground">Status hari ini</p>
             <p className="mt-0.5 text-sm font-semibold">
-              {{ none: "Belum check-in", working: "Sedang bekerja", break: "Sedang istirahat", done: "Selesai bekerja" }[state]}
+              {
+                {
+                  none: "Belum check-in",
+                  working: "Sedang bekerja",
+                  break: "Sedang istirahat",
+                  done: "Selesai bekerja",
+                }[state]
+              }
             </p>
           </div>
           {session && (
@@ -396,9 +488,12 @@ export function AttendancePanel({
             role="status"
             className={cn(
               "rounded-[12px] px-4 py-3 text-sm",
-              { accepted: "bg-success-soft text-success", flagged: "bg-warning-soft text-warning", pending_review: "bg-info-soft text-info", rejected: "bg-danger-soft text-danger" }[
-                phase.result.status
-              ],
+              {
+                accepted: "bg-success-soft text-success",
+                flagged: "bg-warning-soft text-warning",
+                pending_review: "bg-info-soft text-info",
+                rejected: "bg-danger-soft text-danger",
+              }[phase.result.status],
             )}
           >
             <p className="flex items-center gap-2 font-semibold">

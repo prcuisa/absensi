@@ -29,11 +29,7 @@ export const EMPLOYEE_LIST_COLUMNS =
 /** Employees visible to the current user (RLS: all / team / self). */
 export async function listEmployees(orgId: string) {
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("employees")
-    .select(EMPLOYEE_LIST_COLUMNS)
-    .eq("organization_id", orgId)
-    .order("full_name");
+  const { data, error } = await supabase.from("employees").select(EMPLOYEE_LIST_COLUMNS).eq("organization_id", orgId).order("full_name");
   if (error) throw new Error(error.message);
   return (data ?? []) as unknown as EmployeeListRow[];
 }
@@ -56,13 +52,26 @@ export async function listOrgStructure(orgId: string) {
     supabase.from("departments").select("id, name, code, is_active").eq("organization_id", orgId).order("name"),
     supabase
       .from("shifts")
-      .select("id, name, start_time, end_time, break_minutes, grace_minutes, early_leave_grace_minutes, working_days, overtime_eligible, is_active, is_overnight, branch_id")
+      .select(
+        "id, name, start_time, end_time, break_minutes, grace_minutes, early_leave_grace_minutes, working_days, overtime_eligible, is_active, is_overnight, branch_id",
+      )
       .eq("organization_id", orgId)
       .order("name"),
   ]);
   return {
-    branches: (branches.data ?? []) as { id: string; name: string; code: string | null; address: string | null; is_active: boolean }[],
-    departments: (departments.data ?? []) as { id: string; name: string; code: string | null; is_active: boolean }[],
+    branches: (branches.data ?? []) as {
+      id: string;
+      name: string;
+      code: string | null;
+      address: string | null;
+      is_active: boolean;
+    }[],
+    departments: (departments.data ?? []) as {
+      id: string;
+      name: string;
+      code: string | null;
+      is_active: boolean;
+    }[],
     shifts: (shifts.data ?? []) as {
       id: string;
       name: string;
@@ -84,4 +93,39 @@ export async function listOrgStructure(orgId: string) {
 export function weekdayOf(date: string): number {
   const [y, m, d] = date.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay() || 7;
+}
+
+/**
+ * Today at a glance for the console snapshot on the home screen.
+ * RLS decides the scope: HR and owners see everyone, managers their team.
+ * The viewer's own record is left out so a manager's numbers are about the team.
+ */
+export async function getTodaySnapshot(args: { orgId: string; today: string; selfEmployeeId: string | null }) {
+  const supabase = await createClient();
+  const [employees, sessions, pending] = await Promise.all([
+    listEmployees(args.orgId),
+    listSessionsForDate(args.orgId, args.today),
+    supabase
+      .from("attendance_risk_assessments")
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", args.orgId)
+      .eq("review_status", "pending")
+      .neq("employee_id", args.selfEmployeeId ?? "00000000-0000-0000-0000-000000000000"),
+  ]);
+  const wd = weekdayOf(args.today);
+  const scheduled = employees.filter(
+    (e) =>
+      e.id !== args.selfEmployeeId &&
+      (e.employment_status === "active" || e.employment_status === "probation") &&
+      e.shifts?.working_days?.includes(wd),
+  );
+  const present = new Set(sessions.filter((s) => !s.invalidated && s.employee_id !== args.selfEmployeeId).map((s) => s.employee_id));
+  const late = sessions.filter((s) => !s.invalidated && s.late_minutes > 0 && s.employee_id !== args.selfEmployeeId).length;
+  return {
+    scheduled: scheduled.length,
+    present: scheduled.filter((e) => present.has(e.id)).length,
+    absent: scheduled.filter((e) => !present.has(e.id)).length,
+    late,
+    pendingReviews: pending.count ?? 0,
+  };
 }

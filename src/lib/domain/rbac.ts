@@ -81,3 +81,35 @@ export function assignableRoles(actor: AppRole): AppRole[] {
   if (actor === "hr_admin") return ["hr_admin", "manager", "employee", "auditor"];
   return [];
 }
+
+/** What each role does, in the words a member understands. Shown in headers, the profile and the access form. */
+export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
+  owner: "Pemilik organisasi. Mengatur semuanya, termasuk peran Owner lain dan kebijakan absen.",
+  hr_admin: "Mengelola karyawan, cabang, shift, lokasi kerja, dan meninjau absen yang ditandai.",
+  manager: "Melihat kehadiran tim yang melapor ke kamu dan meninjau absen mereka.",
+  employee: "Absen masuk dan pulang, lalu melihat riwayat kehadiran sendiri.",
+  auditor: "Hanya membaca kehadiran, laporan, dan log audit. Tidak bisa mengubah data.",
+};
+
+/** Name of the console for a role, so a manager or auditor does not see "HR" everywhere. */
+export function consoleLabel(role: AppRole): string {
+  if (role === "manager") return "Konsol tim";
+  if (role === "auditor") return "Konsol audit";
+  return "Konsol HR";
+}
+
+/** True when the role may only read in the console (no write permissions at all). */
+export function isReadOnlyConsole(permissions: readonly string[]): boolean {
+  const writes: Permission[] = [
+    "org.manage",
+    "branches.manage",
+    "departments.manage",
+    "employees.manage",
+    "members.manage_roles",
+    "shifts.manage",
+    "geofences.manage",
+    "policies.manage",
+    "attendance.review",
+  ];
+  return !writes.some((p) => permissions.includes(p));
+}
