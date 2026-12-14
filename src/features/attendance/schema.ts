@@ -16,6 +16,17 @@ export const attendanceSubmissionSchema = z.object({
       capturedAt: z.iso.datetime({ offset: true }),
     })
     .nullable(),
+  /** Phase 2: single-use face check id from /api/biometrics/verify. */
+  biometricVerificationId: z.uuid().nullable().optional(),
+  /** Phase 2: proof from this browser's non-extractable device key. */
+  device: z
+    .object({
+      publicKey: z.object({ kty: z.string(), crv: z.string(), x: z.string().max(64), y: z.string().max(64) }),
+      signature: z.string().max(200),
+      label: z.string().max(120).optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 export type AttendanceSubmission = z.infer<typeof attendanceSubmissionSchema>;

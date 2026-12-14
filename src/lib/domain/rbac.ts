@@ -22,6 +22,8 @@ export const PERMISSIONS = [
   "attendance.review",
   "reports.export",
   "audit.read",
+  "biometrics.manage",
+  "devices.manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -43,6 +45,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = 
     "attendance.review",
     "reports.export",
     "audit.read",
+    "biometrics.manage",
+    "devices.manage",
   ],
   manager: ["org.read", "employees.read_team", "attendance.read_team", "attendance.review"],
   employee: ["org.read"],

@@ -2,6 +2,16 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { evaluateGeofences, type GeofenceLike } from "@/lib/domain/geo";
 import { evaluateRisk, RISK_ENGINE_VERSION, type RiskResult } from "@/lib/domain/risk";
+import {
+  deviceSigningPayload,
+  evaluateDevice,
+  evaluateFaceSignals,
+  evaluatePatternSignals,
+  faceRequirement,
+} from "@/lib/domain/identity";
+import type { GeoPoint } from "@/lib/domain/geo";
+import { biometricProviderReady } from "@/lib/biometrics";
+import { devicePublicKeySchema, jwkThumbprint, verifyDeviceSignature } from "@/lib/devices/signature";
 import { localDateString, resolveShiftWindow, type ShiftLike } from "@/lib/domain/schedule";
 import { DEFAULT_POLICY, type AttendancePolicy, type WorkMode } from "@/lib/domain/types";
 import { messageForDbError } from "@/lib/domain/errors";
@@ -13,6 +23,8 @@ export interface SubmitContext {
   timezone: string;
   ip: string | null;
   userAgent: string | null;
+  /** Coarse network location from the hosting edge (weak signal only). */
+  ipLocation: GeoPoint | null;
 }
 
 export type SubmitResult =
@@ -24,7 +36,7 @@ export type SubmitResult =
       message: string;
       risk: { score: number; level: string; rules: { code: string; detail: string }[] };
     }
-  | { ok: false; httpStatus: number; error: string };
+  | { ok: false; httpStatus: number; error: string; needsFace?: boolean };
 
 type PolicyRow = {
   max_gps_accuracy_m: number;
@@ -34,6 +46,12 @@ type PolicyRow = {
   max_client_clock_skew_seconds: number;
   max_travel_speed_kmh: number;
   min_seconds_between_events: number;
+  face_verification: AttendancePolicy["faceVerification"];
+  face_match_threshold: number | string;
+  liveness_threshold: number | string;
+  face_enrollment_requires_approval: boolean;
+  device_binding: AttendancePolicy["deviceBinding"];
+  max_devices_per_employee: number;
 };
 
 type ShiftRow = {
@@ -76,6 +94,12 @@ export function toPolicy(row: PolicyRow | null): AttendancePolicy {
     maxClientClockSkewSeconds: row.max_client_clock_skew_seconds,
     maxTravelSpeedKmh: row.max_travel_speed_kmh,
     minSecondsBetweenEvents: row.min_seconds_between_events,
+    faceVerification: row.face_verification ?? DEFAULT_POLICY.faceVerification,
+    faceMatchThreshold: Number(row.face_match_threshold ?? DEFAULT_POLICY.faceMatchThreshold),
+    livenessThreshold: Number(row.liveness_threshold ?? DEFAULT_POLICY.livenessThreshold),
+    faceEnrollmentRequiresApproval: row.face_enrollment_requires_approval ?? DEFAULT_POLICY.faceEnrollmentRequiresApproval,
+    deviceBinding: row.device_binding ?? DEFAULT_POLICY.deviceBinding,
+    maxDevicesPerEmployee: row.max_devices_per_employee ?? DEFAULT_POLICY.maxDevicesPerEmployee,
   };
 }
 
@@ -128,7 +152,7 @@ export async function submitAttendance(ctx: SubmitContext, input: AttendanceSubm
 
   const { data: employee } = await db
     .from("employees")
-    .select("id, branch_id, shift_id, employment_status")
+    .select("id, branch_id, shift_id, employment_status, biometric_exempt")
     .eq("organization_id", ctx.organizationId)
     .eq("user_id", ctx.userId)
     .maybeSingle();
@@ -138,7 +162,9 @@ export async function submitAttendance(ctx: SubmitContext, input: AttendanceSubm
   }
 
   // 2. Load policy, shift, geofences, open session and recent locations.
-  const [policyRes, shiftRes, geofenceRes, openSessionRes, recentRes] = await Promise.all([
+  const since30m = new Date(serverNow.getTime() - 30 * 60_000).toISOString();
+  const since14d = new Date(serverNow.getTime() - 14 * 86_400_000).toISOString();
+  const [policyRes, shiftRes, geofenceRes, openSessionRes, recentRes, enrollmentRes, failuresRes, flaggedRes, verificationRes] = await Promise.all([
     db.from("attendance_policies").select("*").eq("organization_id", ctx.organizationId).maybeSingle<PolicyRow>(),
     employee.shift_id
       ? db.from("shifts").select("*").eq("id", employee.shift_id).eq("organization_id", ctx.organizationId).maybeSingle<ShiftRow>()
@@ -165,6 +191,33 @@ export async function submitAttendance(ctx: SubmitContext, input: AttendanceSubm
       .neq("status", "rejected")
       .order("occurred_at", { ascending: false })
       .limit(10),
+    db
+      .from("biometric_enrollments")
+      .select("id")
+      .eq("employee_id", employee.id)
+      .eq("status", "active")
+      .maybeSingle(),
+    db
+      .from("biometric_verification_logs")
+      .select("id", { count: "exact", head: true })
+      .eq("employee_id", employee.id)
+      .neq("result", "passed")
+      .gte("created_at", since30m),
+    db
+      .from("attendance_events")
+      .select("id", { count: "exact", head: true })
+      .eq("employee_id", employee.id)
+      .in("status", ["flagged", "rejected"])
+      .gte("occurred_at", since14d),
+    input.biometricVerificationId
+      ? db
+          .from("biometric_verification_logs")
+          .select("id, result, purpose, consumed_at, expires_at, match_similarity")
+          .eq("id", input.biometricVerificationId)
+          .eq("employee_id", employee.id)
+          .eq("organization_id", ctx.organizationId)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
   ]);
 
   const policy = toPolicy(policyRes.data ?? null);
@@ -179,7 +232,36 @@ export async function submitAttendance(ctx: SubmitContext, input: AttendanceSubm
   const workMode: WorkMode =
     input.eventType === "check_in" ? input.workMode : (openSessionRes.data?.work_mode ?? input.workMode);
 
-  // 3. Geofence + risk.
+  // 3. Face check: must be this employee's own, passed, unused and fresh.
+  const verification = verificationRes.data;
+  if (input.biometricVerificationId) {
+    const usable =
+      verification &&
+      verification.purpose === "attendance" &&
+      verification.result === "passed" &&
+      !verification.consumed_at &&
+      new Date(verification.expires_at).getTime() > serverNow.getTime();
+    if (!usable) return { ok: false, httpStatus: 409, error: messageForDbError("ATT_FACE_VERIFICATION_INVALID") };
+  }
+  const faceVerified = !!input.biometricVerificationId;
+  const providerReady = biometricProviderReady();
+  const enrolled = !!enrollmentRes.data;
+  const requirement = faceRequirement({
+    mode: policy.faceVerification,
+    providerReady,
+    enrolled,
+    exempt: employee.biometric_exempt,
+  });
+
+  // 4. Device: verify the signature, then look the key up.
+  const device = await resolveDevice(db, {
+    organizationId: ctx.organizationId,
+    employeeId: employee.id,
+    input,
+    policy,
+  });
+
+  // 5. Geofence + risk.
   const location = input.location
     ? {
         latitude: input.location.latitude,
@@ -205,19 +287,43 @@ export async function submitAttendance(ctx: SubmitContext, input: AttendanceSubm
     })),
     clientCapturedAt: new Date(input.clientCapturedAt),
     submittedOffline: input.submittedOffline,
+    faceVerified,
+    identityRules: [
+      ...device.decision.rules,
+      ...evaluateFaceSignals({ requirement, verified: faceVerified, recentFailures: failuresRes.count ?? 0 }),
+      ...evaluatePatternSignals({ location, ipLocation: ctx.ipLocation, recentFlagged: flaggedRes.count ?? 0 }),
+    ],
   });
 
-  // 4. Schedule (check-in only; later events follow the open session).
+  // Medium risk = additional verification required. When the employee can do
+  // a face check, ask for it instead of sending the attempt to HR review.
+  const canStepUp = providerReady && enrolled && !employee.biometric_exempt && policy.faceVerification !== "off";
+  if (risk.level === "medium" && !faceVerified && canStepUp && !input.submittedOffline && !risk.rules.some((r) => r.blocking)) {
+    return {
+      ok: false,
+      httpStatus: 428,
+      needsFace: true,
+      error: "Ada sinyal yang perlu dicek. Verifikasi wajah dulu untuk melanjutkan absen.",
+    };
+  }
+
+  // Register a newly seen device (even if this attempt is rejected, so HR can decide on it).
+  const deviceId = await persistDevice(db, ctx, employee.id, device);
+
+  // 6. Schedule (check-in only; later events follow the open session).
   const window = shift ? resolveShiftWindow(serverNow, shift, ctx.timezone) : null;
   const workDate = window?.workDate ?? localDateString(serverNow, ctx.timezone);
 
-  // 5. Persist through the database function (official time, idempotency, state machine).
+  // 7. Persist through the database function (official time, idempotency, state machine).
   const { data, error } = await db.rpc("record_attendance_event", {
     p: {
       organization_id: ctx.organizationId,
       employee_id: employee.id,
       event_type: input.eventType,
       work_mode: workMode,
+      verification_method: faceVerified ? "gps_face" : "gps",
+      device_id: deviceId,
+      biometric_verification_id: input.biometricVerificationId ?? null,
       status: risk.status,
       client_event_id: input.clientEventId,
       client_captured_at: input.clientCapturedAt,
@@ -242,6 +348,11 @@ export async function submitAttendance(ctx: SubmitContext, input: AttendanceSubm
         geofence: geo,
         policy,
         server_received_at: serverNow.toISOString(),
+        face: { requirement, verified: faceVerified, verification_id: input.biometricVerificationId ?? null, similarity: verification?.match_similarity ?? null },
+        device: device.thumbprint
+          ? { thumbprint: device.thumbprint, status: device.knownStatus ?? device.decision.registerAs, label: device.label, shared_with: device.sharedWith }
+          : { presented: false },
+        ip_location: ctx.ipLocation,
         client_clock_offset_ms: new Date(input.clientCapturedAt).getTime() - serverNow.getTime(),
       },
       engine_version: RISK_ENGINE_VERSION,
@@ -261,7 +372,7 @@ export async function submitAttendance(ctx: SubmitContext, input: AttendanceSubm
     replay: boolean;
   };
 
-  // 6. Security signal for HR (best-effort, never blocks the response).
+  // 8. Security signal for HR (best-effort, never blocks the response).
   if (!result.replay && (risk.level === "high" || risk.level === "critical")) {
     await db
       .rpc("log_security_event", {
@@ -284,4 +395,102 @@ export async function submitAttendance(ctx: SubmitContext, input: AttendanceSubm
     message: STATUS_MESSAGES[result.status],
     risk: { score: risk.score, level: risk.level, rules: risk.rules.map(({ code, detail }) => ({ code, detail })) },
   };
+}
+
+type AdminDb = ReturnType<typeof createAdminClient>;
+
+interface ResolvedDevice {
+  thumbprint: string | null;
+  publicKey: Record<string, string> | null;
+  label: string | null;
+  knownId: string | null;
+  knownStatus: "pending" | "approved" | "revoked" | null;
+  sharedWith: number;
+  decision: ReturnType<typeof evaluateDevice>;
+}
+
+async function resolveDevice(
+  db: AdminDb,
+  args: { organizationId: string; employeeId: string; input: AttendanceSubmission; policy: AttendancePolicy },
+): Promise<ResolvedDevice> {
+  const { input, policy } = args;
+  const parsedKey = input.device ? devicePublicKeySchema.safeParse(input.device.publicKey) : null;
+  const presented = !!parsedKey;
+  const signatureValid =
+    !!parsedKey?.success &&
+    verifyDeviceSignature(
+      parsedKey.data,
+      deviceSigningPayload({
+        clientEventId: input.clientEventId,
+        eventType: input.eventType,
+        workMode: input.workMode,
+        clientCapturedAt: input.clientCapturedAt,
+        latitude: input.location?.latitude ?? null,
+        longitude: input.location?.longitude ?? null,
+        biometricVerificationId: input.biometricVerificationId ?? null,
+      }),
+      input.device!.signature,
+    );
+
+  const empty = { thumbprint: null, publicKey: null, label: null, knownId: null, knownStatus: null, sharedWith: 0 };
+  if (!signatureValid || !parsedKey?.success) {
+    return { ...empty, decision: evaluateDevice(policy, { presented, signatureValid: false, knownStatus: null, approvedCount: 0, sharedWith: 0 }) };
+  }
+
+  const thumbprint = jwkThumbprint(parsedKey.data);
+  const { data: rows } = await db
+    .from("employee_devices")
+    .select("id, employee_id, status, key_thumbprint")
+    .eq("organization_id", args.organizationId)
+    .or(`employee_id.eq.${args.employeeId},key_thumbprint.eq.${thumbprint}`);
+  const all = rows ?? [];
+  const known = all.find((d) => d.employee_id === args.employeeId && d.key_thumbprint === thumbprint) ?? null;
+  const approvedCount = all.filter((d) => d.employee_id === args.employeeId && d.status === "approved" && d.id !== known?.id).length;
+  const sharedWith = new Set(all.filter((d) => d.key_thumbprint === thumbprint && d.employee_id !== args.employeeId && d.status !== "revoked").map((d) => d.employee_id)).size;
+  const knownStatus = (known?.status ?? null) as ResolvedDevice["knownStatus"];
+
+  return {
+    thumbprint,
+    publicKey: parsedKey.data,
+    label: input.device?.label?.slice(0, 120) ?? null,
+    knownId: known?.id ?? null,
+    knownStatus,
+    sharedWith,
+    decision: evaluateDevice(policy, { presented: true, signatureValid: true, knownStatus, approvedCount, sharedWith }),
+  };
+}
+
+async function persistDevice(db: AdminDb, ctx: SubmitContext, employeeId: string, device: ResolvedDevice): Promise<string | null> {
+  if (!device.thumbprint) return null;
+  if (device.knownId) {
+    await db
+      .from("employee_devices")
+      .update({ last_seen_at: new Date().toISOString(), last_ip: ctx.ip })
+      .eq("id", device.knownId)
+      .then(({ error }) => error && console.error("device touch failed", error.message));
+    return device.knownId;
+  }
+  if (!device.decision.registerAs) return null;
+  const { data, error } = await db
+    .from("employee_devices")
+    .upsert(
+      {
+        organization_id: ctx.organizationId,
+        employee_id: employeeId,
+        key_thumbprint: device.thumbprint,
+        public_key: device.publicKey,
+        label: device.label,
+        user_agent: ctx.userAgent?.slice(0, 512) ?? null,
+        status: device.decision.registerAs,
+        last_ip: ctx.ip,
+      },
+      { onConflict: "employee_id,key_thumbprint", ignoreDuplicates: false },
+    )
+    .select("id")
+    .single();
+  if (error) {
+    console.error("device register failed", error.message);
+    return null;
+  }
+  return data.id;
 }

@@ -6,10 +6,12 @@ import { DEFAULT_ROLE_PERMISSIONS, PERMISSIONS, assignableRoles, canAccessAdmin 
 import { messageForDbError } from "./errors";
 
 const migrationsDir = path.resolve(__dirname, "../../../supabase/migrations");
-const rbacSql = readFileSync(
-  path.join(migrationsDir, readdirSync(migrationsDir).find((f) => f.endsWith("_tenancy_rbac.sql"))!),
-  "utf8",
-);
+// Permissions are added over several migrations; read them all in order.
+const rbacSql = readdirSync(migrationsDir)
+  .filter((f) => f.endsWith(".sql"))
+  .sort()
+  .map((f) => readFileSync(path.join(migrationsDir, f), "utf8"))
+  .join("\n");
 
 describe("RBAC mirror stays in sync with the database migration", () => {
   it("has the same permission catalogue", () => {

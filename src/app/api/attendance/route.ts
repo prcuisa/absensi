@@ -11,6 +11,15 @@ function clientIp(req: NextRequest): string | null {
   return candidate && isIP(candidate) ? candidate : null;
 }
 
+/** Vercel's edge sets these from the connecting IP; the client cannot override them there. */
+function ipLocation(req: NextRequest): { latitude: number; longitude: number } | null {
+  if (!process.env.VERCEL) return null;
+  const lat = Number(req.headers.get("x-vercel-ip-latitude"));
+  const lng = Number(req.headers.get("x-vercel-ip-longitude"));
+  if (!req.headers.get("x-vercel-ip-latitude") || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return { latitude: lat, longitude: lng };
+}
+
 export async function POST(req: NextRequest) {
   // CSRF: only same-origin browser requests may record attendance.
   const origin = req.headers.get("origin");
@@ -35,11 +44,12 @@ export async function POST(req: NextRequest) {
       timezone: ctx.org.timezone,
       ip: clientIp(req),
       userAgent: req.headers.get("user-agent"),
+      ipLocation: ipLocation(req),
     },
     parsed.data,
   );
 
-  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.httpStatus });
+  if (!result.ok) return NextResponse.json({ error: result.error, needsFace: result.needsFace ?? false }, { status: result.httpStatus });
   const { ok: _ok, ...body } = result;
   void _ok;
   return NextResponse.json(body, { status: result.replay ? 200 : 201 });

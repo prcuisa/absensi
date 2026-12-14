@@ -8,7 +8,7 @@ import type { AttendancePolicy, AttendanceStatus, RiskLevel, WorkMode } from "./
  * rooted devices. This engine combines weak signals into a risk score so
  * HR can review suspicious attendance; it never claims to *prevent* fake GPS.
  */
-export const RISK_ENGINE_VERSION = "2026.12-phase1";
+export const RISK_ENGINE_VERSION = "2026.12-phase2";
 
 export type RiskRuleCode =
   | "LOCATION_MISSING"
@@ -23,7 +23,19 @@ export type RiskRuleCode =
   | "IMPOSSIBLE_TRAVEL"
   | "IDENTICAL_COORDINATES"
   | "CLIENT_CLOCK_SKEW"
-  | "OFFLINE_DELAYED";
+  | "OFFLINE_DELAYED"
+  // Phase 2 identity signals (see identity.ts)
+  | "DEVICE_MISSING"
+  | "DEVICE_SIGNATURE_INVALID"
+  | "DEVICE_REVOKED"
+  | "DEVICE_PENDING"
+  | "DEVICE_SHARED"
+  | "FACE_REQUIRED_MISSING"
+  | "FACE_NOT_ENROLLED"
+  | "FACE_CHECK_UNAVAILABLE"
+  | "RECENT_FACE_FAILURES"
+  | "IP_LOCATION_MISMATCH"
+  | "REPEATED_FLAGS";
 
 export interface TriggeredRule {
   code: RiskRuleCode;
@@ -49,6 +61,10 @@ export interface RiskInput {
   /** Client's own clock at capture time (claim only). */
   clientCapturedAt: Date | null;
   submittedOffline: boolean;
+  /** Device, face and behaviour rules computed by identity.ts. */
+  identityRules?: TriggeredRule[];
+  /** A passed, single-use face check backs this attempt. */
+  faceVerified?: boolean;
 }
 
 export interface RiskResult {
@@ -195,11 +211,15 @@ export function evaluateRisk(input: RiskInput): RiskResult {
     }
   }
 
+  rules.push(...(input.identityRules ?? []));
+
   const score = Math.min(100, rules.reduce((sum, r) => sum + r.weight, 0));
   const level = levelForScore(score);
 
   let status: AttendanceStatus;
   if (rules.some((r) => r.blocking)) status = "rejected";
+  // Medium risk needs extra verification: a passed face check is that verification.
+  else if (level === "medium" && input.faceVerified) status = "accepted";
   else if (level !== "low") status = "flagged";
   else if (rules.some((r) => r.code === "OFFLINE_DELAYED")) status = "pending_review";
   else status = "accepted";

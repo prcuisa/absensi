@@ -16,6 +16,14 @@ export type EmploymentStatus = "active" | "probation" | "inactive" | "terminated
 export type EmploymentType = "permanent" | "contract" | "intern" | "freelance" | "daily";
 export type GeofenceViolationAction = "flag" | "reject";
 
+export const FACE_VERIFICATION_MODES = ["off", "optional", "required"] as const;
+export type FaceVerificationMode = (typeof FACE_VERIFICATION_MODES)[number];
+export const DEVICE_BINDING_MODES = ["off", "flag", "strict"] as const;
+export type DeviceBindingMode = (typeof DEVICE_BINDING_MODES)[number];
+export type DeviceStatus = "pending" | "approved" | "revoked";
+export type BiometricEnrollmentStatus = "pending" | "active" | "rejected" | "revoked";
+export type VerificationMethod = "gps" | "gps_face" | "qr" | "manual";
+
 export interface AttendancePolicy {
   maxGpsAccuracyM: number;
   allowedWorkModes: WorkMode[];
@@ -24,6 +32,14 @@ export interface AttendancePolicy {
   maxClientClockSkewSeconds: number;
   maxTravelSpeedKmh: number;
   minSecondsBetweenEvents: number;
+  faceVerification: FaceVerificationMode;
+  /** Minimum face similarity (0-100) for a match. */
+  faceMatchThreshold: number;
+  /** Minimum liveness confidence (0-100). */
+  livenessThreshold: number;
+  faceEnrollmentRequiresApproval: boolean;
+  deviceBinding: DeviceBindingMode;
+  maxDevicesPerEmployee: number;
 }
 
 export const DEFAULT_POLICY: AttendancePolicy = {
@@ -34,4 +50,10 @@ export const DEFAULT_POLICY: AttendancePolicy = {
   maxClientClockSkewSeconds: 300,
   maxTravelSpeedKmh: 250,
   minSecondsBetweenEvents: 30,
+  faceVerification: "off",
+  faceMatchThreshold: 95,
+  livenessThreshold: 85,
+  faceEnrollmentRequiresApproval: true,
+  deviceBinding: "flag",
+  maxDevicesPerEmployee: 2,
 };
